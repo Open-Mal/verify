@@ -1,0 +1,362 @@
+openapi: 3.0.3
+info:
+  title: OpenMal Verify API
+  version: 0.1.0
+  description: |
+    Lender-facing Verify API. Start a bank verification for an applicant, receive
+    status and a normalized result (accounts / balances / transaction signals),
+    and consume webhooks. Applicant UX is OpenMal Link (embed), not this API.
+
+    Journey: L-J1 Verify applicant.
+  contact:
+    name: OpenMal
+    url: https://github.com/Open-Mal/verify
+servers:
+  - url: https://api.openmal.io/verify/v0
+  - url: https://sandbox.api.openmal.io/verify/v0
+tags:
+  - name: Verifications
+  - name: Webhooks
+  - name: Health
+paths:
+  /health:
+    get:
+      tags: [Health]
+      operationId: getHealth
+      summary: Liveness
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+
+  /verifications:
+    post:
+      tags: [Verifications]
+      operationId: createVerification
+      summary: Start a Verify journey for an applicant
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateVerificationRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Verification"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+    get:
+      tags: [Verifications]
+      operationId: listVerifications
+      summary: List verifications for the tenant
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - name: externalUserId
+          in: query
+          schema:
+            type: string
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/VerificationStatus"
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            default: 25
+        - name: cursor
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Verification"
+                  nextCursor:
+                    type: string
+
+  /verifications/{verificationId}:
+    get:
+      tags: [Verifications]
+      operationId: getVerification
+      summary: Get verification status and result summary
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - $ref: "#/components/parameters/VerificationId"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Verification"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /verifications/{verificationId}/result:
+    get:
+      tags: [Verifications]
+      operationId: getVerificationResult
+      summary: Get full verify result payload (accounts, balances, txn signals)
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - $ref: "#/components/parameters/VerificationId"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerificationResult"
+        "409":
+          description: Result not ready
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /verifications/{verificationId}/revoke:
+    post:
+      tags: [Verifications]
+      operationId: revokeVerificationAccess
+      summary: Revoke underlying consent (subsequent refreshes must fail)
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - $ref: "#/components/parameters/VerificationId"
+      responses:
+        "200":
+          description: Revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Verification"
+
+  /webhook-endpoints/test:
+    post:
+      tags: [Webhooks]
+      operationId: sendTestWebhook
+      summary: Send a test webhook to the tenant endpoint configured in Console
+      security:
+        - ApiKeyAuth: []
+      responses:
+        "202":
+          description: Queued
+
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-OpenMal-Api-Key
+  parameters:
+    VerificationId:
+      name: verificationId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  responses:
+    BadRequest:
+      description: Bad request
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: Not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+    VerificationStatus:
+      type: string
+      enum:
+        - Created
+        - LinkOpened
+        - AwaitingAuthorization
+        - Authorized
+        - ResultReady
+        - Failed
+        - Revoked
+        - Expired
+    CreateVerificationRequest:
+      type: object
+      required: [externalUserId, redirectUri]
+      properties:
+        externalUserId:
+          type: string
+          description: Lender's applicant id
+        redirectUri:
+          type: string
+          format: uri
+        jurisdiction:
+          type: string
+          enum: [AE_OPEN_FINANCE, CA_FDX, US_FDX]
+          default: AE_OPEN_FINANCE
+        products:
+          type: array
+          description: Data clusters requested
+          items:
+            type: string
+            enum: [accounts, balances, transactions]
+          default: [accounts, balances, transactions]
+        transactionWindowDays:
+          type: integer
+          minimum: 1
+          maximum: 365
+          default: 90
+        metadata:
+          type: object
+          additionalProperties: true
+    Verification:
+      type: object
+      required: [id, status, externalUserId, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          $ref: "#/components/schemas/VerificationStatus"
+        externalUserId:
+          type: string
+        consentId:
+          type: string
+          format: uuid
+        linkSessionId:
+          type: string
+          format: uuid
+        linkUrl:
+          type: string
+          format: uri
+          description: Give to applicant / open in embed
+        redirectUri:
+          type: string
+          format: uri
+        jurisdiction:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        completedAt:
+          type: string
+          format: date-time
+        error:
+          $ref: "#/components/schemas/Error"
+    MoneyAmount:
+      type: object
+      required: [amount, currency]
+      properties:
+        amount:
+          type: string
+        currency:
+          type: string
+    AccountSummary:
+      type: object
+      required: [accountId]
+      properties:
+        accountId:
+          type: string
+        currency:
+          type: string
+        accountType:
+          type: string
+        maskedIdentifier:
+          type: string
+        availableBalance:
+          $ref: "#/components/schemas/MoneyAmount"
+    CashFlowSignals:
+      type: object
+      description: Bounded signals for credit — not a full PFM dashboard
+      properties:
+        transactionCount:
+          type: integer
+        inflowTotal:
+          $ref: "#/components/schemas/MoneyAmount"
+        outflowTotal:
+          $ref: "#/components/schemas/MoneyAmount"
+        windowFrom:
+          type: string
+          format: date
+        windowTo:
+          type: string
+          format: date
+    VerificationResult:
+      type: object
+      required: [verificationId, generatedAt, accounts]
+      properties:
+        verificationId:
+          type: string
+          format: uuid
+        generatedAt:
+          type: string
+          format: date-time
+        accounts:
+          type: array
+          items:
+            $ref: "#/components/schemas/AccountSummary"
+        cashFlow:
+          $ref: "#/components/schemas/CashFlowSignals"
+    WebhookEvent:
+      type: object
+      description: |
+        Delivered to lender webhook URL. Signed with tenant secret (HMAC) — signing
+        details in Console docs.
+      required: [id, type, createdAt, data]
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum:
+            - verification.updated
+            - verification.result_ready
+            - verification.failed
+            - verification.revoked
+        createdAt:
+          type: string
+          format: date-time
+        data:
+          $ref: "#/components/schemas/Verification"
